@@ -1,4 +1,5 @@
 import Foundation
+import MetalKit
 import UIKit
 import Display
 import TelegramPresentationData
@@ -75,8 +76,17 @@ public final class TabBarComponent: Component {
     }
     
     public final class View: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
+        
+        private var displayLink: CADisplayLink?
+        private var animationStartTime: CFTimeInterval = 0
+        private var animationStartPoint: CGPoint = .zero
+        private var animationEndPoint: CGPoint = .zero
+        private let animationDuration: CFTimeInterval = 0.3
+        private var animationCompletion: (() -> Void)?
+        
         private let backgroundView: GlassBackgroundView
         private let selectionView: GlassBackgroundView.ContentImageView
+        private let selectionGlassOverlay: GlassOverlayView
         private let contextGestureContainerView: ContextControllerSourceView
         private let nativeTabBar: UITabBar?
         
@@ -91,6 +101,7 @@ public final class TabBarComponent: Component {
         public override init(frame: CGRect) {
             self.backgroundView = GlassBackgroundView()
             self.selectionView = GlassBackgroundView.ContentImageView()
+            self.selectionGlassOverlay = GlassOverlayView()
             
             self.contextGestureContainerView = ContextControllerSourceView()
             self.contextGestureContainerView.isGestureEnabled = true
@@ -140,7 +151,6 @@ public final class TabBarComponent: Component {
             }
             
             self.addSubview(self.contextGestureContainerView)
-            
             if let nativeTabBar = self.nativeTabBar {
                 self.contextGestureContainerView.addSubview(nativeTabBar)
                 nativeTabBar.delegate = self
@@ -150,6 +160,7 @@ public final class TabBarComponent: Component {
             } else {
                 self.contextGestureContainerView.addSubview(self.backgroundView)
                 self.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.onTapGesture(_:))))
+                self.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(self.onPanGesture(_:))))
             }
             
             self.contextGestureContainerView.shouldBegin = { [weak self] point in
@@ -279,6 +290,143 @@ public final class TabBarComponent: Component {
             return true
         }
         
+        @objc private func onPanGesture(_ recognizer: UIPanGestureRecognizer) {
+            print("onPanGesture")
+            guard let component = self.component else {
+                return
+            }
+            let translation = recognizer.location(in: self)
+            
+            switch recognizer.state {
+            case .began:
+                print("Pan began")
+                self.selectionGlassOverlay.isHidden = false
+                self.selectionGlassOverlay.liquidGlassLayer.stopRender = false
+                self.selectionView.isHidden = true
+                self.selectionGlassOverlay.liquidGlassLayer.updateTexture()
+                
+                let scaleAnimation = CASpringAnimation(keyPath: "transform.scale")
+                scaleAnimation.fromValue = 1.0
+                scaleAnimation.toValue = 1.04
+                scaleAnimation.damping = 15
+                scaleAnimation.stiffness = 300
+                scaleAnimation.mass = 1.0
+                scaleAnimation.initialVelocity = 0
+                scaleAnimation.duration = scaleAnimation.settlingDuration
+                scaleAnimation.fillMode = .forwards
+                scaleAnimation.isRemovedOnCompletion = false
+                
+                self.layer.add(scaleAnimation, forKey: "scaleUp")
+                self.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
+                
+            case .changed:
+                self.selectionGlassOverlay.updateRenderCoord(renderCoord: translation)
+                
+            case .ended, .cancelled:
+                self.selectionGlassOverlay.isHidden = true
+                self.selectionGlassOverlay.liquidGlassLayer.stopRender = true
+                self.selectionView.isHidden = false
+                
+                let scaleAnimation = CASpringAnimation(keyPath: "transform.scale")
+                scaleAnimation.fromValue = 1.04
+                scaleAnimation.toValue = 1.0
+                scaleAnimation.damping = 12
+                scaleAnimation.stiffness = 250
+                scaleAnimation.mass = 1.0
+                scaleAnimation.initialVelocity = 5
+                scaleAnimation.duration = scaleAnimation.settlingDuration
+                scaleAnimation.fillMode = .forwards
+                scaleAnimation.isRemovedOnCompletion = false
+                
+                self.layer.add(scaleAnimation, forKey: "scaleDown")
+                self.transform = .identity
+                
+                var closestItemView: (AnyHashable, CGFloat)?
+                for (id, itemView) in self.itemViews {
+                    guard let itemView = itemView.view else {
+                        continue
+                    }
+                    let distance = abs(translation.x - itemView.center.x)
+                    if let previousClosestItemView = closestItemView {
+                        if previousClosestItemView.1 > distance {
+                            closestItemView = (id, distance)
+                        }
+                    } else {
+                        closestItemView = (id, distance)
+                    }
+                }
+                
+                if let (id, _) = closestItemView {
+                    guard let item = component.items.first(where: { $0.id == id }) else {
+                        return
+                    }
+                    item.action(false)
+                }
+                
+            default:
+                break
+            }
+        }
+        
+        private func startRenderCoordAnimation(from startPoint: CGPoint, to endPoint: CGPoint, completion: (() -> Void)? = nil) {
+            stopRenderCoordAnimation()
+            
+            self.animationStartPoint = startPoint
+            self.animationEndPoint = endPoint
+            self.animationStartTime = CACurrentMediaTime()
+            self.animationCompletion = completion
+            
+            self.displayLink = CADisplayLink(target: self, selector: #selector(updateRenderCoordAnimation))
+            self.displayLink?.add(to: .main, forMode: .common)
+        }
+
+        
+        private func stopRenderCoordAnimation(fireCompletion: Bool = false) {
+            self.displayLink?.invalidate()
+            self.displayLink = nil
+            
+            if fireCompletion, let completion = animationCompletion {
+                completion()
+            }
+            animationCompletion = nil
+        }
+        
+        @objc private func updateRenderCoordAnimation(displayLink: CADisplayLink) {
+            let currentTime = CACurrentMediaTime()
+            let elapsedTime = currentTime - animationStartTime
+            
+            var progress = CGFloat(elapsedTime / animationDuration)
+            
+            if progress >= 1.0 {
+                progress = 1.0
+                
+                self.selectionGlassOverlay.updateRenderCoord(renderCoord: animationEndPoint)
+                
+                let completion = self.animationCompletion
+                stopRenderCoordAnimation()
+                completion?()
+                return
+            }
+            
+            let easedProgress = easeInOutCubic(progress)
+            
+            let currentPoint = CGPoint(
+                x: animationStartPoint.x + (animationEndPoint.x - animationStartPoint.x) * easedProgress,
+                y: animationStartPoint.y + (animationEndPoint.y - animationStartPoint.y) * easedProgress
+            )
+            
+            self.selectionGlassOverlay.updateRenderCoord(renderCoord: currentPoint)
+        }
+        
+        private func easeInOutCubic(_ t: CGFloat) -> CGFloat {
+            if t < 0.5 {
+                return 4.0 * t * t * t
+            } else {
+                let f = (2.0 * t) - 2.0
+                return 0.5 * f * f * f + 1.0
+            }
+        }
+        
         @objc private func onLongPressGesture(_ recognizer: UILongPressGestureRecognizer) {
             if case .began = recognizer.state {
                 if let nativeTabBar = self.nativeTabBar {
@@ -302,9 +450,12 @@ public final class TabBarComponent: Component {
             guard let component = self.component else {
                 return
             }
+            
             if case .ended = recognizer.state {
                 let point = recognizer.location(in: self)
                 var closestItemView: (AnyHashable, CGFloat)?
+                var center: CGPoint = .zero
+                
                 for (id, itemView) in self.itemViews {
                     guard let itemView = itemView.view else {
                         continue
@@ -313,9 +464,11 @@ public final class TabBarComponent: Component {
                     if let previousClosestItemView = closestItemView {
                         if previousClosestItemView.1 > distance {
                             closestItemView = (id, distance)
+                            center = itemView.frame.center
                         }
                     } else {
                         closestItemView = (id, distance)
+                        center = itemView.frame.center
                     }
                 }
                 
@@ -323,12 +476,54 @@ public final class TabBarComponent: Component {
                     guard let item = component.items.first(where: { $0.id == id }) else {
                         return
                     }
-                    item.action(false)
-                    /*if previousSelectedIndex != closestNode.0 {
-                     if let selectedIndex = self.selectedIndex, let _ = self.tabBarItems[selectedIndex].item.animationName {
-                     container.imageNode.animationNode.play(firstFrame: false, fromIndex: nil)
-                     }
-                     }*/
+                    
+                    stopRenderCoordAnimation()
+                    
+                    self.selectionGlassOverlay.isHidden = false
+                    self.selectionGlassOverlay.liquidGlassLayer.stopRender = false
+                    self.selectionView.isHidden = true
+                    
+                    let scaleAnimation = CASpringAnimation(keyPath: "transform.scale")
+                    scaleAnimation.fromValue = 1.0
+                    scaleAnimation.toValue = 1.04
+                    scaleAnimation.damping = 15
+                    scaleAnimation.stiffness = 300
+                    scaleAnimation.mass = 1.0
+                    scaleAnimation.initialVelocity = 0
+                    scaleAnimation.duration = scaleAnimation.settlingDuration
+                    scaleAnimation.fillMode = .forwards
+                    scaleAnimation.isRemovedOnCompletion = false
+                    
+                    self.layer.add(scaleAnimation, forKey: "scaleUp")
+                    self.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
+                    
+                    self.selectionGlassOverlay.liquidGlassLayer.updateTexture()
+                    
+                    let startPoint = self.selectionView.center
+                    startRenderCoordAnimation(from: startPoint, to: center) { [weak self, weak item] in
+                        guard let self, let item else { return }
+                        let scaleAnimation = CASpringAnimation(keyPath: "transform.scale")
+                        scaleAnimation.fromValue = 1.04
+                        scaleAnimation.toValue = 1.0
+                        scaleAnimation.damping = 12
+                        scaleAnimation.stiffness = 250
+                        scaleAnimation.mass = 1.0
+                        scaleAnimation.initialVelocity = 5
+                        scaleAnimation.duration = scaleAnimation.settlingDuration
+                        scaleAnimation.fillMode = .forwards
+                        scaleAnimation.isRemovedOnCompletion = false
+                        
+                        self.layer.add(scaleAnimation, forKey: "scaleDown")
+                        CATransaction.begin()
+                        CATransaction.setCompletionBlock {
+                            self.selectionGlassOverlay.isHidden = true
+                            self.selectionGlassOverlay.liquidGlassLayer.stopRender = true
+                            item.action(false)
+                            self.selectionView.isHidden = false
+                        }
+                        self.transform = .identity
+                        CATransaction.commit()
+                    }
                 }
             }
         }
@@ -359,7 +554,12 @@ public final class TabBarComponent: Component {
         func update(component: TabBarComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
             let innerInset: CGFloat = 3.0
             
-            let availableSize = CGSize(width: min(500.0, availableSize.width), height: availableSize.height)
+            var sideInset = 0.0;
+            if self.nativeTabBar == nil {
+                sideInset = 44.0;
+            }
+
+            let availableSize = CGSize(width: min(500.0, availableSize.width - sideInset), height: availableSize.height)
             
             let previousComponent = self.component
             self.component = component
@@ -452,6 +652,7 @@ public final class TabBarComponent: Component {
                     self.selectedItemViews[item.id] = selectedItemView
                 }
                 
+                
                 let isItemSelected = component.selectedId == item.id
                 
                 let _ = itemView.update(
@@ -490,6 +691,8 @@ public final class TabBarComponent: Component {
                             }
                         } else {
                             self.contextGestureContainerView.addSubview(itemComponentView)
+                            self.selectionGlassOverlay.offScreenTextureItemView.insertSubview(selectedItemComponentView, at: 0)
+                            self.selectionGlassOverlay.liquidGlassLayer.updateRenderSize(itemSize: itemFrame.size)
                         }
                     }
                     if self.nativeTabBar != nil {
@@ -500,8 +703,10 @@ public final class TabBarComponent: Component {
                         }
                     } else {
                         itemTransition.setFrame(view: itemComponentView, frame: itemFrame)
+                        itemTransition.setFrame(view: selectedItemComponentView, frame: itemFrame)
                     }
                     
+                    print("selectedItemComponentView;", selectedItemComponentView.frame)
                     if let previousComponent, previousComponent.selectedId != item.id, isItemSelected {
                         itemComponentView.playSelectionAnimation()
                         selectedItemComponentView.playSelectionAnimation()
@@ -534,7 +739,9 @@ public final class TabBarComponent: Component {
                     selectionViewTransition = selectionViewTransition.withAnimation(.none)
                     self.backgroundView.contentView.addSubview(self.selectionView)
                 }
-                selectionViewTransition.setFrame(view: self.selectionView, frame: selectionFrame)
+                self.selectionView.frame = selectionFrame
+//                selectionViewTransition.setFrame(view: self.selectionView, frame: selectionFrame)
+                
             } else if self.selectionView.superview != nil {
                 self.selectionView.removeFromSuperview()
             }
@@ -543,6 +750,44 @@ public final class TabBarComponent: Component {
             
             transition.setFrame(view: self.backgroundView, frame: CGRect(origin: CGPoint(), size: size))
             self.backgroundView.update(size: size, cornerRadius: size.height * 0.5, isDark: component.theme.overallDarkAppearance, tintColor: .init(kind: .panel, color: component.theme.chat.inputPanel.inputBackgroundColor.withMultipliedAlpha(0.7)), transition: transition)
+            if self.nativeTabBar == nil {
+                if self.selectionGlassOverlay.superview == nil {
+                    self.contextGestureContainerView.addSubview(self.selectionGlassOverlay)
+                    self.selectionGlassOverlay.frame = CGRect(x: -8, y: -8, width: size.width + 16, height: size.height + 16)
+                    self.selectionGlassOverlay.offScreenTextureView.frame = CGRect(x: 0, y: 1000, width: size.width + 16, height: size.height + 16)
+                    self.selectionGlassOverlay.offScreenTextureItemView.frame = CGRect(x: 8, y: 8, width: size.width, height: size.height)
+                    
+                    print("selectedItemComponentView Content Size:", size)
+                } else {
+//                    for subview in self.selectionGlassOverlay.subviews {
+//                        subview.removeFromSuperview()
+//                    }
+                }
+                self.selectionGlassOverlay.isHidden = true
+                self.selectionGlassOverlay.liquidGlassLayer.stopRender = true
+                self.selectionGlassOverlay.liquidGlassLayer.shouldUpdateTexture = true
+                self.selectionGlassOverlay.setNeedsLayout()
+//                for (_, selectedItemView) in self.selectedItemViews {
+//                    guard let itemView = selectedItemView.view else { continue }
+//
+//                    let renderer = UIGraphicsImageRenderer(bounds: itemView.bounds)
+//                    let image = renderer.image { context in
+//                        itemView.drawHierarchy(in: itemView.bounds, afterScreenUpdates: true)
+//                    }
+//
+//                    let imageView = UIImageView(image: image)
+//                    imageView.frame = CGRect(
+//                        x: itemView.frame.minX + 8,
+//                        y: itemView.frame.minY + 8,
+//                        width: itemView.frame.width,
+//                        height: itemView.frame.height
+//                    )
+//                    self.selectionGlassOverlay.addSubview(imageView)
+//                }
+//
+//
+//                self.contextGestureContainerView.bringSubviewToFront(self.selectionGlassOverlay)
+            }
             
             if self.nativeTabBar != nil {
                 let finalSize = CGSize(width: availableSize.width, height: 62.0)
@@ -550,6 +795,7 @@ public final class TabBarComponent: Component {
                 return finalSize
             } else {
                 transition.setFrame(view: self.contextGestureContainerView, frame: CGRect(origin: CGPoint(), size: size))
+                self.selectionGlassOverlay.updateBackgroundTexture(backgroundView: self);
                 return size
             }
         }
@@ -817,5 +1063,48 @@ private final class ItemComponent: Component {
     
     func update(view: View, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
         return view.update(component: self, availableSize: availableSize, state: state, environment: environment, transition: transition)
+    }
+}
+
+final class GlassOverlayView: UIView {
+    
+    let liquidGlassLayer: LiquidGlassLayer
+    let offScreenTextureView: UIView
+    let offScreenTextureItemView: UIView
+    
+    override init(frame: CGRect) {
+        
+        self.liquidGlassLayer = LiquidGlassLayer()
+        self.offScreenTextureView = UIView()
+        self.offScreenTextureItemView = UIView()
+        self.offScreenTextureView.addSubview(offScreenTextureItemView)
+        super.init(frame: frame)
+        self.liquidGlassLayer.sourceView = offScreenTextureView
+        self.offScreenTextureView.backgroundColor = .init(rgb: 0xF6F6F6)
+//        let image = UIImage(named: "bgt1")!
+//        offScreenTextureView.layer.contents = image.cgImage
+//        offScreenTextureView.layer.contentsGravity = .resizeAspectFill
+//        offScreenTextureView.layer.masksToBounds = true
+        self.layer.addSublayer(self.liquidGlassLayer)
+        self.addSubview(offScreenTextureView)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        self.liquidGlassLayer.frame = self.bounds
+        self.offScreenTextureView.frame.size = self.bounds.size
+    }
+    
+    func updateRenderCoord(renderCoord: CGPoint) {
+        self.liquidGlassLayer.updateCurrentRenderPoint(currentRenderPoint: CGPoint(x: renderCoord.x, y: renderCoord.y))
+    }
+    
+    func updateBackgroundTexture(backgroundView: UIView) {
+        self.liquidGlassLayer.backgroundView = backgroundView
+        self.liquidGlassLayer.updateTexture()
     }
 }

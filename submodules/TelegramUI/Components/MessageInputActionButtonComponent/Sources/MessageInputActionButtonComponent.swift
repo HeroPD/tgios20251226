@@ -13,6 +13,7 @@ import ContextUI
 import ReactionButtonListComponent
 import LottieComponent
 import GlassBackgroundComponent
+import TabBarComponent
 
 private class ButtonIcon: Equatable {
     enum IconType: Equatable {
@@ -258,7 +259,7 @@ public final class MessageInputActionButtonComponent: Component {
         public let button: HighlightTrackingButtonNode
         public let referenceNode: ContextReferenceContentNode
         public let containerNode: ContextControllerSourceNode
-        private var backgroundView: GlassBackgroundView?
+        private var backgroundView: BackLiquidGlassView?
         private let sendIconView: UIImageView
         private var reactionHeartView: UIImageView?
         private var starsIconView: UIImageView?
@@ -522,30 +523,30 @@ public final class MessageInputActionButtonComponent: Component {
             }
             
             if case let .glass(isTinted) = component.style {
-                let backgroundView: GlassBackgroundView
+                let backgroundView: BackLiquidGlassView
                 if let current = self.backgroundView {
                     backgroundView = current
                 } else {
-                    backgroundView = GlassBackgroundView()
+                    backgroundView = BackLiquidGlassView()
                     self.button.view.insertSubview(backgroundView, at: 0)
                     self.backgroundView = backgroundView
                 }
+                print(isTinted)
+//                var tintColor = UIColor(rgb: 0x25272e, alpha: 0.72)
+//                let tintKind: GlassBackgroundView.TintColor.Kind = .custom
+//                if case .send = component.mode {
+//                    tintColor = UIColor(rgb: 0x029dff)
+//                }
                 
-                var tintColor = UIColor(rgb: 0x25272e, alpha: 0.72)
-                let tintKind: GlassBackgroundView.TintColor.Kind = .custom
-                if case .send = component.mode {
-                    tintColor = UIColor(rgb: 0x029dff)
-                }
-                
-                let glassTint: GlassBackgroundView.TintColor
-                if isTinted {
-                    glassTint = .init(kind: tintKind, color: tintColor)
-                } else {
-                    glassTint = .init(kind: .panel, color: defaultDarkPresentationTheme.chat.inputPanel.inputBackgroundColor.withMultipliedAlpha(0.7))
-                }
+//                let glassTint: GlassBackgroundView.TintColor
+//                if isTinted {
+//                    glassTint = .init(kind: tintKind, color: tintColor)
+//                } else {
+//                    glassTint = .init(kind: .panel, color: defaultDarkPresentationTheme.chat.inputPanel.inputBackgroundColor.withMultipliedAlpha(0.7))
+//                }
                 
                 let buttonSize = CGSize(width: 40.0, height: 40.0)
-                backgroundView.update(size: buttonSize, cornerRadius: buttonSize.height / 2.0, isDark: true, tintColor: glassTint, transition: transition)
+//                backgroundView.update(size: buttonSize, cornerRadius: buttonSize.height / 2.0, isDark: true, tintColor: glassTint, transition: transition)
                 backgroundView.frame = CGRect(origin: .zero, size: buttonSize)
             }
             
@@ -813,5 +814,26 @@ public final class MessageInputActionButtonComponent: Component {
     
     public func update(view: View, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
         return view.update(component: self, availableSize: availableSize, state: state, environment: environment, transition: transition)
+    }
+}
+
+
+class BackLiquidGlassView: UIView {
+    let liquidGlassLayer: LiquidGlassLayerBackground
+    
+    override init(frame: CGRect) {
+        
+        self.liquidGlassLayer = LiquidGlassLayerBackground()
+        super.init(frame: frame)
+//        self.liquidGlassLayer.sourceView = offScreenTextureView
+        self.layer.addSublayer(self.liquidGlassLayer)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
+    override func layoutSubviews() {
+        super.layoutSubviews()
     }
 }
